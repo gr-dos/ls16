@@ -19,6 +19,14 @@
 # the console (ls's default columns) is read back from video memory
 # with tests/scrdump.asm.
 #
+# The colours of names on the console are tested by colour.bat, which
+# reads the screen's attributes back with scrdump too.  It is run twice,
+# since ls colours in two ways: at the end of steps.bat, with DOSBox-X's
+# ANSI driver, where ls writes escape sequences (the files AT1.TXT,
+# AA1.TXT and so on), and in a second DOSBox-X with "ansi.sys=false",
+# where it sets attributes through the BIOS (BT1.TXT, BA1.TXT, ...).
+# Both must give the same screen.
+#
 # To add a test: add a step to steps.bat (command, then "call c:\rc N")
 # and the matching rc/expect/check lines below.
 #
@@ -360,6 +368,86 @@ cls
 c:\ls d:\cols\wide
 scrdump >c:\o99.txt
 mode co80
+call c:\colour a
+EOS
+
+# %1 is the session, a or b.  Each step clears the screen, runs ls, and
+# saves the screen's text (T), foreground colours (A) and background
+# colours (B).  The first line of the yellow-on-blue step sets the ANSI
+# driver's colour; without the driver it is just text, cleared with the
+# screen.
+sed "s/@E@/$(printf '\033')/g" > colour.bat <<'EOS'
+@echo off
+rem --- columns, and the colour of what follows
+cls
+c:\ls d:\
+call c:\rc c%1
+echo after
+scrdump >c:\%1t1.txt
+scrdump a >c:\%1a1.txt
+rem --- one a line with -F, and long
+cls
+c:\ls -1F d:\
+scrdump >c:\%1t2.txt
+scrdump a >c:\%1a2.txt
+cls
+c:\ls -l d:\
+scrdump >c:\%1t3.txt
+scrdump a >c:\%1a3.txt
+rem --- operands in mixed case: files, then a directory's listing
+cls
+c:\ls -lF d:\Prog.EXE D:\TOOL.com d:\RUN.Bat d:\NotExe.Ext d:\Readme D:\Dir1
+scrdump >c:\%1t4.txt
+scrdump a >c:\%1a4.txt
+cls
+c:\ls -dCF d:\Dir1 d:\Prog.EXE d:\readme D:\RUN.BAT
+scrdump >c:\%1t5.txt
+scrdump a >c:\%1a5.txt
+rem --- scrolling: 29 lines on 25
+cls
+c:\ls -1 d:\
+c:\ls -1 d:\
+echo after
+scrdump >c:\%1t6.txt
+scrdump a >c:\%1a6.txt
+rem --- NO_COLOR
+set NO_COLOR=1
+cls
+c:\ls d:\
+scrdump a >c:\%1a7.txt
+set NO_COLOR=
+rem --- a screen that is yellow on blue
+echo @E@[1;33;44m
+scrdump f
+c:\ls -F d:\
+echo after
+scrdump >c:\%1t8.txt
+scrdump a >c:\%1a8.txt
+scrdump b >c:\%1b8.txt
+echo @E@[0m
+rem --- 40 columns; names that end before and in the last column
+mode co40
+cls
+c:\ls d:\
+c:\ls -d d:\dir1\..\dir1\..\dir1\..\dir1\..\dir1
+c:\ls -d d:\dir1\..\dir1\..\dir1\..\dir1\..\times
+echo after
+scrdump >c:\%1t9.txt
+scrdump a >c:\%1a9.txt
+rem --- black and white, and monochrome (BIOS modes 2 and 7): no colour
+mode bw80
+cls
+c:\ls d:\
+scrdump >c:\%1t10.txt
+scrdump a >c:\%1a10.txt
+mode mono
+cls
+c:\ls d:\
+scrdump >c:\%1t11.txt
+scrdump a >c:\%1a11.txt
+mode co80
+rem --- a pipe
+c:\ls -F d:\ | more >c:\%1p1.txt
 EOS
 
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 300 \
@@ -367,6 +455,12 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 300 \
     -set "cpu cycles=max" \
     -c "mount c \"$work\"" -c "imgmount d \"$work/d.img\" -t floppy" \
     -c "c:" -c "steps.bat" -c "exit" >dosbox.log 2>&1
+
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 300 \
+    "$DOSBOX" -defaultconf -silent -nogui -nomenu \
+    -set "cpu cycles=max" -set "dos ansi.sys=false" \
+    -c "mount c \"$work\"" -c "imgmount d \"$work/d.img\" -t floppy" \
+    -c "c:" -c "colour b" -c "exit" >dosbox2.log 2>&1
 
 # ------------------------------------------------------------------
 # checks
@@ -406,6 +500,41 @@ expect() {
     else
         not_ok "step $1: output differs"
         diff want.txt got.txt | sed 's/^/    /'
+    fi
+}
+
+# shown FILE: a screen dump without CRs, and with one only of the rows
+# at its end that are all the same
+shown() {
+    tr -d '\r' < "$1" 2>/dev/null | awk '
+        { l[NR] = $0 }
+        END {
+            n = NR
+            while (n > 1 && l[n] == l[n - 1]) n--
+            for (i = 1; i <= n; i++) print l[i]
+        }'
+}
+
+# screen FILE < expected-lines
+screen() {
+    shown "$1" > got.txt
+    cat > want.txt
+    if cmp -s got.txt want.txt; then
+        ok
+    else
+        not_ok "$1: screen differs"
+        diff want.txt got.txt | sed 's/^/    /'
+    fi
+}
+
+# like FILE STEP: the screen's text is the step's output (and not empty)
+like() {
+    shown "$1" | sed '$d' > a.txt
+    norm "$2" > b.txt
+    if [ -s a.txt ] && cmp -s a.txt b.txt; then
+        ok
+    else
+        not_ok "$1 and step $2 differ"
     fi
 }
 
@@ -1023,6 +1152,226 @@ same 22 96
 same 23 97
 same 29 98
 same 26 99
+
+# --- colours.  A foreground of 7 is the normal white on black, 9 the
+# bright blue of a directory and A the bright green of a .COM, .EXE or
+# .BAT file; each row ends with the colour of the rest of it.  Session A
+# is with the ANSI driver and B without, through the BIOS.
+for s in A B; do
+    rc "C$s" 0
+    screen "${s}T1.TXT" <<'EOS'
+arch.txt  dir1          normal.txt  prog.exe  rdonly.txt  run.bat  times
+cols      longfi~1.tex  notexe.ext  ra.txt    readme      sizes    tool.com
+after
+
+EOS
+    # only the names are coloured: not the blanks between them, nor
+    # what is written afterwards
+    screen "${s}A1.TXT" <<'EOS'
+777777777799997777777777777777777777AAAAAAAA77777777777777AAAAAAA77999997
+9999777777777777777777777777777777777777777777777777777777999997777AAAAAAAA7
+7
+EOS
+    # -F's suffix has the name's colour
+    like "${s}T2.TXT" 20
+    screen "${s}A2.TXT" <<'EOS'
+7
+999997
+999997
+7
+7
+7
+AAAAAAAAA7
+7
+7
+7
+AAAAAAAA7
+9999997
+9999997
+AAAAAAAAA7
+7
+EOS
+    # -l: the attributes, size and date are not coloured
+    like "${s}T3.TXT" 13
+    screen "${s}A3.TXT" <<'EOS'
+7
+7777777777777777777777777777799997
+7777777777777777777777777777799997
+7
+7
+7
+77777777777777777777777777777AAAAAAAA7
+7
+7
+7
+77777777777777777777777777777AAAAAAA7
+77777777777777777777777777777999997
+77777777777777777777777777777999997
+77777777777777777777777777777AAAAAAAA7
+7
+EOS
+    # operands, typed in mixed case, by their last component's
+    # extension; the header of a directory's listing is not coloured
+    screen "${s}T4.TXT" <<'EOS'
+----A  20  2001-01-01 01:00  d:\notexe.ext
+----A  17  2001-01-01 01:00  d:\prog.exe*
+----A  21  2001-01-01 01:00  d:\readme
+----A  19  2001-01-01 01:00  d:\run.bat*
+----A  18  2001-01-01 01:00  d:\tool.com*
+
+d:\dir1:
+----A  1  2001-01-01 01:00  file.txt
+---D-  0  2001-01-01 01:00  sub/
+
+EOS
+    screen "${s}A4.TXT" <<'EOS'
+7
+77777777777777777777777777777AAAAAAAAAAAA7
+7
+77777777777777777777777777777AAAAAAAAAAA7
+77777777777777777777777777777AAAAAAAAAAAA7
+7
+7
+7
+777777777777777777777777777799997
+7
+EOS
+    screen "${s}T5.TXT" <<'EOS'
+d:\dir1/  d:\prog.exe*  d:\readme  d:\run.bat*
+
+EOS
+    screen "${s}A5.TXT" <<'EOS'
+9999999977AAAAAAAAAAAA7777777777777AAAAAAAAAAA7
+7
+EOS
+    # scrolled: no colour is left in a line below a coloured name, and
+    # none for what is written afterwards
+    screen "${s}T6.TXT" <<'EOS'
+notexe.ext
+prog.exe
+ra.txt
+rdonly.txt
+readme
+run.bat
+sizes
+times
+tool.com
+arch.txt
+cols
+dir1
+longfi~1.tex
+normal.txt
+notexe.ext
+prog.exe
+ra.txt
+rdonly.txt
+readme
+run.bat
+sizes
+times
+tool.com
+after
+
+EOS
+    screen "${s}A6.TXT" <<'EOS'
+7
+AAAAAAAA7
+7
+7
+7
+AAAAAAA7
+999997
+999997
+AAAAAAAA7
+7
+99997
+99997
+7
+7
+7
+AAAAAAAA7
+7
+7
+7
+AAAAAAA7
+999997
+999997
+AAAAAAAA7
+7
+EOS
+    # NO_COLOR
+    screen "${s}A7.TXT" <<'EOS'
+7
+EOS
+    # yellow on blue: the background is kept, the text after is yellow
+    # again, and a directory is bright cyan (B), not blue on blue
+    screen "${s}T8.TXT" <<'EOS'
+arch.txt  dir1/         normal.txt  prog.exe*  rdonly.txt  run.bat*  times/
+cols/     longfi~1.tex  notexe.ext  ra.txt     readme      sizes/    tool.com*
+after
+
+EOS
+    screen "${s}A8.TXT" <<'EOS'
+EEEEEEEEEEBBBBBEEEEEEEEEEEEEEEEEEEEEAAAAAAAAAEEEEEEEEEEEEEEAAAAAAAAEEBBBBBBE
+BBBBBEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEBBBBBBEEEEAAAAAAAAAE
+E
+EOS
+    screen "${s}B8.TXT" <<'EOS'
+1
+EOS
+    # 40 columns
+    screen "${s}T9.TXT" <<'EOS'
+arch.txt      notexe.ext  run.bat
+cols          prog.exe    sizes
+dir1          ra.txt      times
+longfi~1.tex  rdonly.txt  tool.com
+normal.txt    readme
+d:\dir1\..\dir1\..\dir1\..\dir1\..\dir1
+d:\dir1\..\dir1\..\dir1\..\dir1\..\times
+
+after
+
+EOS
+    # A name that ends in the last column (the second of the long ones,
+    # 40 characters) is left uncoloured through the BIOS; the ANSI
+    # driver colours it, the whole row.
+    if [ "$s" = A ]; then last='9
+7'; else last=7; fi
+    screen "${s}A9.TXT" <<EOS
+77777777777777777777777777AAAAAAA7
+99997777777777AAAAAAAA7777999997
+99997777777777777777777777999997
+77777777777777777777777777AAAAAAAA7
+7
+9999999999999999999999999999999999999997
+$last
+EOS
+    # black and white and monochrome modes: the names, and no colours
+    for n in 10 11; do
+        screen "${s}T$n.TXT" <<'EOS'
+arch.txt  dir1          normal.txt  prog.exe  rdonly.txt  run.bat  times
+cols      longfi~1.tex  notexe.ext  ra.txt    readme      sizes    tool.com
+
+EOS
+        screen "${s}A$n.TXT" <<'EOS'
+7
+EOS
+    done
+    # a pipe: one name a line, as to a file
+    norm 20 > a.txt
+    tr -d '\r' < "${s}P1.TXT" 2>/dev/null > b.txt
+    check "${s}P1.TXT: piped output is step 20's" cmp -s a.txt b.txt
+done
+
+# --- redirected and piped output has no escape sequences or other
+# controls, and its lines end CR LF
+cr=$(printf '\r')
+cat O*.TXT AP1.TXT BP1.TXT > all.txt 2>/dev/null
+check "redirected output: there is some" test -s all.txt
+no_controls() { ! tr -d '\r\n' < all.txt | grep -q '[[:cntrl:]]'; }
+check "redirected output: no control characters" no_controls
+crlf_only() { ! sed "s/$cr\$//" all.txt | grep -q "$cr"; }
+check "redirected output: lines end CR LF" crlf_only
 
 # ------------------------------------------------------------------
 

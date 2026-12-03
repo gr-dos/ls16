@@ -96,6 +96,52 @@ to files whose extension is `.COM`, `.EXE` or `.BAT`, in any case. That
 is a heuristic: DOS has no executable attribute. Nothing else is marked;
 DOS has no symbolic links, sockets or FIFOs.
 
+**Colours.** When standard output is the console, a directory's name is
+shown in bright blue and the name of a `.COM`, `.EXE` or `.BAT` file (the
+`-F` heuristic, in any case) in bright green, with their `-F` suffix;
+other names, and everything else `ls` writes, are in the screen's own
+colour. This is automatic and has no option. Nothing else changes: the
+names, their order and the layout are the same as without colour, and
+output that is redirected or piped never has colour or any byte more
+(only standard output is tested for being the console, with the test
+that chooses columns).
+
+- **The method needs no ANSI.SYS.** `ls` gives the screen cells at the
+  cursor the colour with the BIOS (INT 10h 09h, which writes attributes
+  without moving the cursor), then writes the name through DOS as ever.
+  DOS's console driver writes with the BIOS's teletype call, which keeps
+  the attribute of a text-mode cell it writes. So no state is left
+  behind for the prompt or the next program, and a console driver that
+  sets attributes itself simply shows the names uncoloured.
+- **With an ANSI driver loaded** that answers the DOS 4 installation
+  check (INT 2Fh 1A00h: MS-DOS's and GR-DOS's ANSI.SYS, DOSBox-X's
+  built-in one), `ls` writes the driver's own colour sequences
+  instead, because such a driver writes every character in its current
+  colour. After each name it sets the driver back to the colour it had
+  (read from the screen at the start, after writing a space through the
+  driver), and on Ctrl-C too. An ANSI driver that does not answer the
+  check (before DOS 4, where `ls` does not ask) gives uncoloured names.
+- **The screen's background is kept.** On a blue background a
+  directory is bright cyan, and on a green one a program is yellow, to
+  stay readable.
+- **No colour** in any mode but the colour text modes (BIOS modes 3 and
+  1, `MODE CO80` and `CO40`): not on a monochrome adapter (mode 7, where
+  blue would be an underline), in the black-and-white modes (`MODE
+  BW80`, `BW40`) or in a graphics mode. Nor when the `NO_COLOR`
+  environment variable is set (`SET NO_COLOR=1`), for a console where
+  none of this works.
+- While it colours, `ls` ends the console's lines LF CR rather than
+  CR LF, which looks the same. The BIOS fills a line it scrolls in with
+  the attribute under the cursor, and after a CR that is the first
+  column, where a coloured name may be: the next line, and the prompt,
+  would take its colour. For the same reason a name that would end in
+  the screen's last column (only a long operand can) is left uncoloured
+  without an ANSI driver.
+
+Colour adds about 0.9 KB to `ls.exe` (9,522 to 10,444 bytes) and 1 KB to
+the memory it needs (15,040 to 16,048 bytes, stack included); it stays
+8086 code and uses nothing but libc16.
+
 **Display modes.** Of `-C`, `-1` and `-l`, the last given wins, read
 left to right: `-1C` and `-lC` list in columns, `-C1` one a line, `-Cl`
 in long form. With none of them, ls lists in columns when standard
@@ -181,7 +227,13 @@ with `DOSBOX=`; set `KEEP=1` to keep the work directory). It needs
 have DOS attributes (read-only, hidden, system, archive, on files and
 directories), a volume label, a VFAT long name and exact dates, and
 `nasm`, for `tests/scrdump.asm`, which reads ls's console output back
-from video memory to test the default columns at 80 and 40 columns.
+from video memory, its text and its colours, to test the default columns
+at 80 and 40 columns and the colours of names. The colour tests run
+twice, with DOSBox-X's ANSI driver and, in a second DOSBox-X, without it
+(`ansi.sys=false`), so both ways of colouring are tested, as well as the
+monochrome and black-and-white modes, `NO_COLOR`, scrolling, a
+yellow-on-blue screen and a pipe. Real hardware and MS-DOS's own
+ANSI.SYS are not part of the tests.
 `scripts/check-help` checks the help topic the way GR-DOS's
 `scripts/mkhelp` does: ASCII, lines of at most 79 characters, and the
 header.
@@ -210,8 +262,8 @@ commit `v<VERSION>` and publishes a GitHub release with:
 - `help/topics/LS.txt`: the GR-DOS `HELP LS` topic
 - `VERSION`: the version, compiled in and printed by `--version`
 - `tests/run.sh`: the test suite, run under DOSBox-X by `make test`
-- `tests/scrdump.asm`: writes the text screen to standard output, for
-  the tests
+- `tests/scrdump.asm`: writes the text screen, or its colours, to
+  standard output, for the tests
 - `.github/workflows/ci.yml`: build and test on PRs and pushes to `main`
 - `.github/workflows/release.yml`: tag and release when `VERSION` changes
 
