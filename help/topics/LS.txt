@@ -59,6 +59,12 @@ Notes
   (YYYY-MM-DD HH:MM) and the name. -F marks programs by their extension
   (.COM, .EXE or .BAT), not by any attribute.
 
+  On a color screen, directory names are shown in blue and the names of
+  programs (.COM, .EXE and .BAT files) in green. Output that is
+  redirected to a file or a pipe is never colored, nor is a monochrome
+  screen. ANSI.SYS is not needed, and is used if it is loaded. To turn
+  the colors off, set the NO_COLOR environment variable: SET NO_COLOR=1.
+
   Names sort in character order. With -t, entries with the same time
   (DOS keeps it to two seconds) sort by name; -r reverses the whole
   order. A wildcard is matched by DOS, and each directory it matches is

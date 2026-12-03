@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <dos.h>
 
 #ifndef VERSION
@@ -54,6 +55,12 @@ static char outbuf[512];            /* standard output, see out() */
 static unsigned outlen;
 static char write_failed;
 
+/* How names are coloured, see colour_init(): 0 not at all, 'b' through
+ * the BIOS, 'a' with an ANSI driver's escape sequences. */
+static char colour;
+static unsigned char normal;        /* 'a': the attribute to go back to */
+static union REGS vr;               /* for video() */
+
 /* ------------------------------------------------------------------ */
 /* output */
 
@@ -79,7 +86,13 @@ static void outc(char c)
     if (c == '\n') {
         if (outlen >= sizeof outbuf - 1)
             flush_out();
-        outbuf[outlen++] = '\r';
+        /* With names coloured the console gets LF CR: see colour_on(). */
+        if (colour) {
+            outbuf[outlen++] = '\n';
+            c = '\r';
+        } else {
+            outbuf[outlen++] = '\r';
+        }
     } else if (outlen == sizeof outbuf) {
         flush_out();
     }
@@ -150,8 +163,9 @@ static void usage(void)
         "\n"
         "Options may be grouped (-ltr) and may follow FILEs; of -C, -1 and -l\n"
         "the last given wins.  FILE may have a drive, a path and the wildcards\n"
-        "* and ?.  Exit status: 0 if OK, 1 if a FILE was not found or an\n"
-        "option was bad.\n");
+        "* and ?.  On a colour screen directories are blue and .COM, .EXE and\n"
+        ".BAT files green, unless NO_COLOR is set.  Exit status: 0 if OK, 1\n"
+        "if a FILE was not found or an option was bad.\n");
 }
 
 /* ------------------------------------------------------------------ */
@@ -397,11 +411,145 @@ static char *size_text(unsigned long size, char *buf)
     return buf;
 }
 
+/* ------------------------------------------------------------------ */
+/* colour */
+
+/* INT 10h function ax on the active page, with count cx */
+static void video(unsigned ax, unsigned cx)
+{
+    vr.x.ax = ax;
+    vr.h.bh = *(unsigned char __far *)MK_FP(0x40, 0x62);
+    vr.x.cx = cx;
+    int86(0x10, &vr, &vr);
+}
+
+/* The colour of an entry's name: 1 (blue) for a directory, 2 (green)
+ * for a .COM, .EXE or .BAT file, 0 for no colour. */
+static unsigned char hue(const struct ent *e)
+{
+    if (e->attr & _A_SUBDIR)
+        return 1;
+    return is_exec(shown(e)) ? 2 : 0;
+}
+
+/* The attribute for a name of colour fg where the text's is base: the
+ * bright colour on base's background, or on a background of that same
+ * colour cyan for blue and yellow for green, to be readable. */
+static unsigned char mix(unsigned char base, unsigned char fg)
+{
+    if (((base >> 4) & 7) == fg)
+        fg |= fg << 1;
+    return (unsigned char)((base & 0xF0) | 8 | fg);
+}
+
+/* The ANSI sequence that selects attribute a entirely */
+static void sgr(unsigned char a)
+{
+    static const char ansi[] = "04261537";      /* IBM's colours as ANSI's */
+    static char seq[] = "\033[0;3x;4x";
+
+    seq[5] = ansi[a & 7];
+    seq[8] = ansi[(a >> 4) & 7];
+    out(seq);
+    if (a & 0x08)
+        out(";1");
+    if (a & 0x80)
+        out(";5");
+    outc('m');
+}
+
+/* Starts a name of n characters in colour fg; len is its length with
+ * any -F suffix, which is not coloured.
+ *
+ * Through the BIOS, nothing is added to what is written: the n cells
+ * at the cursor are given the attribute (INT 10h 09h, which leaves the
+ * cursor alone), and the name is then written through DOS as ever. The
+ * BIOS's teletype output, which DOS's console driver uses, keeps the
+ * attribute of a cell it writes in a text mode. A driver that sets
+ * attributes itself just shows the name in its own colour.
+ *
+ * Two things follow from the BIOS's scrolling, which fills the new line
+ * with the attribute of the cell the cursor is on. A name is coloured
+ * only if it and its suffix end before the last column, so that the
+ * cursor never wraps on a line with a coloured cell. And lines end LF CR, not CR LF (outc):
+ * the line feed is then done from the cell after the line's last name,
+ * not from column 0, where a coloured name may start and would colour
+ * the whole next line, and the prompt after it. MS-DOS's ANSI.SYS
+ * scrolls with the BIOS's line feed too, in 40 columns, so the lines
+ * end that way with either method. */
+static void colour_on(unsigned char fg, unsigned n, unsigned len)
+{
+    if (colour == 'a') {
+        sgr(mix(normal, fg));
+        return;
+    }
+    flush_out();
+    video(0x0300, 0);
+    if (vr.h.dl + len >= *(unsigned __far *)MK_FP(0x40, 0x4A))
+        return;
+    video(0x0800, 0);
+    vr.h.bl = mix(vr.h.ah, fg);
+    video(0x0920, n);
+}
+
+/* Ctrl-C while a name is coloured must not leave the ANSI driver's
+ * colour set for the prompt. */
+static void __cdecl on_break(int sig)
+{
+    (void)sig;
+    outlen = 0;
+    sgr(normal);
+    flush_out();
+    exit(1);
+}
+
+static int console(void);
+
+/* Names are coloured only when standard output is the console, the
+ * screen is in a colour text mode (BIOS mode 3 or 1: not 7, an MDA or
+ * Hercules, where blue would be an underline, nor the black and white
+ * modes 0 and 2, nor any graphics or other mode), and NO_COLOR is not
+ * set.
+ *
+ * An ANSI driver that answers the DOS 4 installation check (INT 2Fh
+ * 1A00h) writes every character in its own current colour, so there the
+ * colour is selected with its escape sequences instead.  It cannot be
+ * asked for its colour, to go back to: a space and a backspace written
+ * through it leave that at the cursor, for the BIOS to read. */
+static void colour_init(void)
+{
+    union REGS r;
+    unsigned char m = *(unsigned char __far *)MK_FP(0x40, 0x49);
+    unsigned n;
+
+    if ((m != 3 && m != 1) || !console() || getenv("NO_COLOR"))
+        return;
+    colour = 'b';
+    r.x.ax = 0x3000;
+    intdos(&r, &r);
+    if (r.h.al < 4)                     /* INT 2Fh may not be there */
+        return;
+    r.x.ax = 0x1A00;
+    int86(0x2F, &r, &r);
+    if (r.h.al != 0xFF)
+        return;
+    _dos_write(1, " \b", 2, &n);
+    video(0x0800, 0);
+    normal = vr.h.ah;
+    colour = 'a';
+    signal(SIGINT, on_break);
+}
+
 static void put_name(const struct ent *e)
 {
     char s = suffix(e);
+    unsigned char fg = colour ? hue(e) : 0;
 
+    if (fg)
+        colour_on(fg, e->len - (s ? 1 : 0), e->len);
     out(shown(e));
+    if (fg && colour == 'a')
+        sgr(normal);
     if (s)
         outc(s);
 }
@@ -894,6 +1042,7 @@ int main(int argc, char **argv)
     }
     if (!mode)
         mode = console() ? 'C' : '1';
+    colour_init();
 
     opts_done = 0;
     for (i = 1; i < argc; i++) {
