@@ -458,9 +458,10 @@ static void sgr(unsigned char a)
     outc('m');
 }
 
-/* Starts a name of len characters in colour fg.
+/* Starts a name of n characters in colour fg; len is its length with
+ * any -F suffix, which is not coloured.
  *
- * Through the BIOS, nothing is added to what is written: the len cells
+ * Through the BIOS, nothing is added to what is written: the n cells
  * at the cursor are given the attribute (INT 10h 09h, which leaves the
  * cursor alone), and the name is then written through DOS as ever. The
  * BIOS's teletype output, which DOS's console driver uses, keeps the
@@ -469,14 +470,14 @@ static void sgr(unsigned char a)
  *
  * Two things follow from the BIOS's scrolling, which fills the new line
  * with the attribute of the cell the cursor is on. A name is coloured
- * only if it ends before the last column, so that the cursor never
- * wraps from a coloured cell. And lines end LF CR, not CR LF (outc):
+ * only if it and its suffix end before the last column, so that the
+ * cursor never wraps on a line with a coloured cell. And lines end LF CR, not CR LF (outc):
  * the line feed is then done from the cell after the line's last name,
  * not from column 0, where a coloured name may start and would colour
  * the whole next line, and the prompt after it. MS-DOS's ANSI.SYS
  * scrolls with the BIOS's line feed too, in 40 columns, so the lines
  * end that way with either method. */
-static void colour_on(unsigned char fg, unsigned len)
+static void colour_on(unsigned char fg, unsigned n, unsigned len)
 {
     if (colour == 'a') {
         sgr(mix(normal, fg));
@@ -488,7 +489,7 @@ static void colour_on(unsigned char fg, unsigned len)
         return;
     video(0x0800, 0);
     vr.h.bl = mix(vr.h.ah, fg);
-    video(0x0920, len);
+    video(0x0920, n);
 }
 
 /* Ctrl-C while a name is coloured must not leave the ANSI driver's
@@ -545,12 +546,12 @@ static void put_name(const struct ent *e)
     unsigned char fg = colour ? hue(e) : 0;
 
     if (fg)
-        colour_on(fg, e->len);
+        colour_on(fg, e->len - (s ? 1 : 0), e->len);
     out(shown(e));
-    if (s)
-        outc(s);
     if (fg && colour == 'a')
         sgr(normal);
+    if (s)
+        outc(s);
 }
 
 static void print_long(const struct list *l)

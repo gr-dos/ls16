@@ -98,9 +98,9 @@ DOS has no symbolic links, sockets or FIFOs.
 
 **Colours.** When standard output is the console, a directory's name is
 shown in bright blue and the name of a `.COM`, `.EXE` or `.BAT` file (the
-`-F` heuristic, in any case) in bright green, with their `-F` suffix;
-other names, and everything else `ls` writes, are in the screen's own
-colour. This is automatic and has no option. Nothing else changes: the
+`-F` heuristic, in any case) in bright green; other names, the `/` and
+`*` that `-F` adds, and everything else `ls` writes, are in the screen's
+own colour. This is automatic and has no option. Nothing else changes: the
 names, their order and the layout are the same as without colour, and
 output that is redirected or piped never has colour or any byte more
 (only standard output is tested for being the console, with the test
@@ -138,8 +138,8 @@ that chooses columns).
   the screen's last column (only a long operand can) is left uncoloured
   without an ANSI driver.
 
-Colour adds about 0.9 KB to `ls.exe` (9,522 to 10,444 bytes) and 1 KB to
-the memory it needs (15,040 to 16,048 bytes, stack included); it stays
+Colour adds about 0.9 KB to `ls.exe` (9,522 to 10,460 bytes) and 1 KB to
+the memory it needs (15,040 to 16,064 bytes, stack included); it stays
 8086 code and uses nothing but libc16.
 
 **Display modes.** Of `-C`, `-1` and `-l`, the last given wins, read
