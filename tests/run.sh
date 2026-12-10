@@ -25,7 +25,11 @@
 # ANSI driver, where ls writes escape sequences (the files AT1.TXT,
 # AA1.TXT and so on), and in a second DOSBox-X with "ansi.sys=false",
 # where it sets attributes through the BIOS (BT1.TXT, BA1.TXT, ...).
-# Both must give the same screen.
+# Both must give the same screen.  It is run a third time through the
+# BIOS with tests/badtty.asm resident (CT1.TXT, CA1.TXT, ...), which
+# scrolls the screen for a line feed in the colour of any coloured name
+# on the last row, as a BIOS on real hardware has: the screen must be
+# the same again, so ls may leave no line feed to the BIOS there.
 #
 # To add a test: add a step to steps.bat (command, then "call c:\rc N")
 # and the matching rc/expect/check lines below.
@@ -61,6 +65,7 @@ export LC_ALL TZ MTOOLSRC MTOOLS_SKIP_CHECK
 cd "$work" || exit 2
 cp "$exe" ls.exe
 "$NASM" -f bin -o scrdump.com "$top/tests/scrdump.asm" || exit 2
+"$NASM" -f bin -o badtty.com "$top/tests/badtty.asm" || exit 2
 
 # C:\CWD, for the current directory and relative paths
 mkdir -p cwd/sub
@@ -77,6 +82,17 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 \
 done
 mkdir -p "$deep"
 : > "$deep/bottom.txt"
+
+# C:\PROGS: 26 names in 5 rows of columns, all but one of them programs,
+# for the colours of a listing that scrolls
+mkdir progs
+for f in ARC ATTRIB CHKDSK DEBUG DF EDLIN FDISK FIND FORMAT JOIN LABEL LS \
+         MODE MORE PKUNZIP PRINT RETROFCH SORT SUBST SYS TREE UNZIP XCOPY \
+         ZIP; do
+    : > progs/$f.EXE
+done
+: > progs/COMMAND.COM
+: > progs/SOURCES.TXT
 
 # D:, built in fix/ and copied into d.img
 # mkfile PATH SIZE
@@ -371,7 +387,7 @@ mode co80
 call c:\colour a
 EOS
 
-# %1 is the session, a or b.  Each step clears the screen, runs ls, and
+# %1 is the session, a, b or c.  Each step clears the screen, runs ls, and
 # saves the screen's text (T), foreground colours (A) and background
 # colours (B).  The first line of the yellow-on-blue step sets the ANSI
 # driver's colour; without the driver it is just text, cleared with the
@@ -446,6 +462,53 @@ c:\ls d:\
 scrdump >c:\%1t11.txt
 scrdump a >c:\%1a11.txt
 mode co80
+rem --- columns with -F that scroll: 5 listings of 5 rows fill the 25
+rem --- rows, and the sixth scrolls at every row
+cls
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+echo after
+scrdump >c:\%1t12.txt
+scrdump a >c:\%1a12.txt
+rem --- a listing that ends on the last row: only what ends its last
+rem --- line scrolls, and then what follows it
+cls
+echo top
+echo top
+echo top
+echo top
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+c:\ls -dF c:\progs\ls.exe
+scrdump >c:\%1t13.txt
+scrdump a >c:\%1a13.txt
+echo after
+scrdump >c:\%1t14.txt
+scrdump a >c:\%1a14.txt
+rem --- scrolling many rows on a screen that is yellow on blue
+echo @E@[1;33;44m
+scrdump f
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+c:\ls -CF c:\progs
+echo after
+scrdump >c:\%1t15.txt
+scrdump a >c:\%1a15.txt
+scrdump b >c:\%1b15.txt
+echo @E@[0m
+cls
 rem --- a pipe
 c:\ls -F d:\ | more >c:\%1p1.txt
 EOS
@@ -461,6 +524,12 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 300 \
     -set "cpu cycles=max" -set "dos ansi.sys=false" \
     -c "mount c \"$work\"" -c "imgmount d \"$work/d.img\" -t floppy" \
     -c "c:" -c "colour b" -c "exit" >dosbox2.log 2>&1
+
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 300 \
+    "$DOSBOX" -defaultconf -silent -nogui -nomenu \
+    -set "cpu cycles=max" -set "dos ansi.sys=false" \
+    -c "mount c \"$work\"" -c "imgmount d \"$work/d.img\" -t floppy" \
+    -c "c:" -c "badtty" -c "colour c" -c "exit" >dosbox3.log 2>&1
 
 # ------------------------------------------------------------------
 # checks
@@ -1156,8 +1225,9 @@ same 26 99
 # --- colours.  A foreground of 7 is the normal white on black, 9 the
 # bright blue of a directory and A the bright green of a .COM, .EXE or
 # .BAT file; each row ends with the colour of the rest of it.  Session A
-# is with the ANSI driver and B without, through the BIOS.
-for s in A B; do
+# is with the ANSI driver and B without, through the BIOS; C is B with a
+# BIOS that scrolls in the wrong colour (tests/badtty.asm).
+for s in A B C; do
     rc "C$s" 0
     screen "${s}T1.TXT" <<'EOS'
 arch.txt  dir1          normal.txt  prog.exe  rdonly.txt  run.bat  times
@@ -1357,6 +1427,52 @@ EOS
 7
 EOS
     done
+    # columns with -F that scroll, where a BIOS may fill the new line
+    # with a name's colour (#7): each name is coloured, and not its
+    # suffix, the blanks after it, or what is written afterwards.  The
+    # listing is 5 rows; the screen ends with the last 23 rows of 6.
+    lt='arc.exe*      df.exe*      join.exe*   pkunzip.exe*   subst.exe*  zip.exe*
+attrib.exe*   edlin.exe*   label.exe*  print.exe*     sys.exe*
+chkdsk.exe*   fdisk.exe*   ls.exe*     retrofch.exe*  tree.exe*
+command.com*  find.exe*    mode.exe*   sort.exe*      unzip.exe*
+debug.exe*    format.exe*  more.exe*   sources.txt    xcopy.exe*'
+    la='AAAAAAA7777777AAAAAA7777777AAAAAAAA7777AAAAAAAAAAA7777AAAAAAAAA777AAAAAAA7
+AAAAAAAAAA7777AAAAAAAAA7777AAAAAAAAA777AAAAAAAAA777777AAAAAAA7
+AAAAAAAAAA7777AAAAAAAAA7777AAAAAA777777AAAAAAAAAAAA777AAAAAAAA7
+AAAAAAAAAAA777AAAAAAAA77777AAAAAAAA7777AAAAAAAA7777777AAAAAAAAA7
+AAAAAAAAA77777AAAAAAAAAA777AAAAAAAA7777777777777777777AAAAAAAAA7'
+    { echo "$lt" | sed 1,2d; echo "$lt"; echo "$lt"; echo "$lt"; echo "$lt"
+      echo after; echo; } > t12.txt
+    { echo "$la" | sed 1,2d; echo "$la"; echo "$la"; echo "$la"; echo "$la"
+      echo 7; } > a12.txt
+    screen "${s}T12.TXT" < t12.txt
+    screen "${s}A12.TXT" < a12.txt
+    # a line on the last row, after 4 lines and 4 listings: what ends
+    # it scrolls the screen, and then what is written afterwards does
+    { echo top; echo top; echo top
+      echo "$lt"; echo "$lt"; echo "$lt"; echo "$lt"
+      echo 'c:\progs\ls.exe*'; echo; } > exp.txt
+    screen "${s}T13.TXT" < exp.txt
+    { echo 7; echo 7; echo 7
+      echo "$la"; echo "$la"; echo "$la"; echo "$la"
+      echo AAAAAAAAAAAAAAA7; echo 7; } > exp.txt
+    screen "${s}A13.TXT" < exp.txt
+    { echo top; echo top
+      echo "$lt"; echo "$lt"; echo "$lt"; echo "$lt"
+      echo 'c:\progs\ls.exe*'; echo after; echo; } > exp.txt
+    screen "${s}T14.TXT" < exp.txt
+    { echo 7; echo 7
+      echo "$la"; echo "$la"; echo "$la"; echo "$la"
+      echo AAAAAAAAAAAAAAA7; echo 7; } > exp.txt
+    screen "${s}A14.TXT" < exp.txt
+    # the same on a yellow on blue screen, scrolled further: the new
+    # lines are yellow on blue
+    screen "${s}T15.TXT" < t12.txt
+    tr 7 E < a12.txt > exp.txt
+    screen "${s}A15.TXT" < exp.txt
+    screen "${s}B15.TXT" <<'EOS'
+1
+EOS
     # a pipe: one name a line, as to a file
     norm 20 > a.txt
     tr -d '\r' < "${s}P1.TXT" 2>/dev/null > b.txt

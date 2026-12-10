@@ -55,6 +55,8 @@ static char outbuf[512];            /* standard output, see out() */
 static unsigned outlen;
 static char write_failed;
 
+static int scroll(void);
+
 /* How names are coloured, see colour_init(): 0 not at all, 'b' through
  * the BIOS, 'a' with an ANSI driver's escape sequences. */
 static char colour;
@@ -86,8 +88,11 @@ static void outc(char c)
     if (c == '\n') {
         if (outlen >= sizeof outbuf - 1)
             flush_out();
-        /* With names coloured the console gets LF CR: see colour_on(). */
-        if (colour) {
+        /* With names coloured the console gets LF CR, and through the
+         * BIOS its last row is scrolled here: see colour_on(). */
+        if (colour == 'b' && scroll())
+            c = '\r';
+        else if (colour) {
             outbuf[outlen++] = '\n';
             c = '\r';
         } else {
@@ -476,7 +481,14 @@ static void sgr(unsigned char a)
  * not from column 0, where a coloured name may start and would colour
  * the whole next line, and the prompt after it. MS-DOS's ANSI.SYS
  * scrolls with the BIOS's line feed too, in 40 columns, so the lines
- * end that way with either method. */
+ * end that way with either method.
+ *
+ * Not every BIOS takes the attribute from that cell, though: a VGA
+ * BIOS has been seen to fill the new line with a name's green (#7).
+ * So through the BIOS a line feed is never written on the screen's last
+ * row: scroll() scrolls it instead, with the attribute given.  The
+ * listing's last line is scrolled so too, which leaves the cursor on an
+ * empty row for whatever scrolls the screen next. */
 static void colour_on(unsigned char fg, unsigned n, unsigned len)
 {
     if (colour == 'a') {
@@ -490,6 +502,31 @@ static void colour_on(unsigned char fg, unsigned n, unsigned len)
     video(0x0800, 0);
     vr.h.bl = mix(vr.h.ah, fg);
     video(0x0920, n);
+}
+
+/* Ends a line on the screen's last row (the BIOS's count of rows, 25
+ * where it has none), for outc: scrolls the screen up a line, the new
+ * line in the attribute of the cell at the cursor, as the BIOS's line
+ * feed should.  The cursor stays in its row, for the CR that follows.
+ * Returns 0 on any other row, having done nothing. */
+static int scroll(void)
+{
+    unsigned char last = *(unsigned char __far *)MK_FP(0x40, 0x84);
+
+    if (last == 0)
+        last = 24;
+    flush_out();
+    video(0x0300, 0);
+    if (vr.h.dh < last)
+        return 0;
+    video(0x0800, 0);
+    vr.h.bh = vr.h.ah;
+    vr.x.ax = 0x0601;
+    vr.x.cx = 0;
+    vr.h.dh = last;
+    vr.h.dl = (unsigned char)(*(unsigned __far *)MK_FP(0x40, 0x4A) - 1);
+    int86(0x10, &vr, &vr);
+    return 1;
 }
 
 /* Ctrl-C while a name is coloured must not leave the ANSI driver's
