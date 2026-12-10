@@ -137,6 +137,13 @@ that chooses columns).
   would take its colour. For the same reason a name that would end in
   the screen's last column (only a long operand can) is left uncoloured
   without an ANSI driver.
+- Not every BIOS takes that attribute from under the cursor: on real
+  hardware (a VGA BIOS, MS-DOS 3.30) a listing that scrolled the screen
+  left the rest of it, and the prompt, green. So without an ANSI driver
+  `ls` writes no line feed on the screen's last row: it scrolls the
+  screen itself (INT 10h 06h), giving the new line the attribute that
+  was under the cursor. The listing's last line is ended so too, which
+  leaves the cursor on an empty row for whatever scrolls next.
 
 Colour adds about 0.9 KB to `ls.exe` (9,522 to 10,460 bytes) and 1 KB to
 the memory it needs (15,040 to 16,064 bytes, stack included); it stays
@@ -232,8 +239,11 @@ at 80 and 40 columns and the colours of names. The colour tests run
 twice, with DOSBox-X's ANSI driver and, in a second DOSBox-X, without it
 (`ansi.sys=false`), so both ways of colouring are tested, as well as the
 monochrome and black-and-white modes, `NO_COLOR`, scrolling, a
-yellow-on-blue screen and a pipe. Real hardware and MS-DOS's own
-ANSI.SYS are not part of the tests.
+yellow-on-blue screen and a pipe. A third run is without the driver and
+with `tests/badtty.asm` resident, a stand-in for a BIOS that scrolls in
+the wrong colour: it fills a line it scrolls in with the colour of any
+coloured name on the last row. Real hardware and MS-DOS's own ANSI.SYS
+are not part of the tests.
 `scripts/check-help` checks the help topic the way GR-DOS's
 `scripts/mkhelp` does: ASCII, lines of at most 79 characters, and the
 header.
